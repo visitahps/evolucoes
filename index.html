@@ -19,10 +19,12 @@
 html{-webkit-text-size-adjust:100%}
 :root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 body{margin:0}
-.capswrap{position:relative;display:block}
-.capsbtn{position:absolute;right:8px;bottom:8px;z-index:2;font:700 11px/1 var(--body,system-ui);letter-spacing:.04em;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer;opacity:.9}
-.capsbtn.inhdr{position:static;margin-right:6px}
-.capsbtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);opacity:1}
+.capswrap{display:block}
+.capsrow{display:flex;justify-content:flex-end;margin-top:6px}
+.capsbtn{display:inline-flex;align-items:center;gap:6px;font:700 13px/1 var(--body,system-ui);padding:7px 12px;border-radius:999px;border:2px solid var(--accent);background:var(--accent-soft);color:var(--accent);cursor:pointer}
+.capsbtn b{font-weight:800;letter-spacing:.06em}
+.capsbtn.inhdr{margin-right:6px;padding:6px 11px}
+.capsbtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 img{max-width:100%}
 [hidden]{display:none!important}
 /* Identidade Merlini Gestão Médica: azul da marca, títulos em serifada slab, textos em geométrica. Layout: lista de leitos -> ficha do paciente em abas; ferramentas avulsas em aba própria. Azul de caneta como único acento; âmbar = achado alterado, vermelho = fora da referência */
@@ -221,7 +223,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-vis
   </div>
   <div id="banner" class="banner" hidden></div>
   <main id="view"></main>
-  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (4)</span></p>
+  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (6)</span></p>
 </div>
 
 <script>
@@ -1064,21 +1066,24 @@ function render(){
   function decoTA(ta){
     if(ta.dataset.capsDone||ta.id==="tplText"||ta.closest(".capswrap")) return; ta.dataset.capsDone="1";
     const w=document.createElement("span"); w.className="capswrap"; ta.parentNode.insertBefore(w,ta); w.appendChild(ta);
-    const b=document.createElement("button"); b.type="button"; b.className="capsbtn"; b.textContent="AA"; b.title="MAIÚSCULAS nesta caixa"; b.setAttribute("aria-pressed","false"); w.appendChild(b);
+    const b=document.createElement("button"); b.type="button"; b.className="capsbtn"; b.title="Mudar esta caixa para letras maiúsculas"; b.setAttribute("aria-pressed","false");
+    const lbl=on=>{ b.innerHTML=on?"<b>ABC</b> Maiúsculas ligado · voltar ao normal":"<b>ABC</b> Mudar para MAIÚSCULAS"; }; lbl(false);
+    const rw=document.createElement("div"); rw.className="capsrow"; rw.appendChild(b); w.appendChild(rw);
     const force=()=>{ if(ta.dataset.caps!=="1") return; const v=ta.value, u=up(v); if(v!==u){ const s=ta.selectionStart,e=ta.selectionEnd; ta.value=u; try{ta.setSelectionRange(s,e)}catch(x){} } };
     ta.addEventListener("input",force,true);
     b.onclick=()=>{ const on=ta.dataset.caps!=="1";
       if(on){ ta.dataset.orig=ta.value; ta.dataset.caps="1"; ta.value=up(ta.value); }
       else { ta.dataset.caps="0"; if(ta.dataset.orig!=null&&ta.value===up(ta.dataset.orig)) ta.value=ta.dataset.orig; }
-      b.setAttribute("aria-pressed",String(on)); ta.dispatchEvent(new Event("input",{bubbles:true})); ta.focus(); };
+      b.setAttribute("aria-pressed",String(on)); lbl(on); ta.dispatchEvent(new Event("input",{bubbles:true})); ta.focus(); };
   }
   function decoCard(cd){
     if(cd.dataset.capsDone) return; const hd=cd.querySelector(":scope > .card-h"); if(!hd) return;
     const cp=[...hd.querySelectorAll("button")].find(x=>/^\s*Copiar\s*$/i.test(x.textContent)); if(!cp) return; cd.dataset.capsDone="1";
-    const b=document.createElement("button"); b.type="button"; b.className="capsbtn inhdr"; b.textContent="AA"; b.title="MAIÚSCULAS neste texto (vale também para o Copiar)"; b.setAttribute("aria-pressed","false");
+    const b=document.createElement("button"); b.type="button"; b.className="capsbtn inhdr"; b.title="Mudar este texto para letras maiúsculas (vale também para o Copiar)"; b.setAttribute("aria-pressed","false");
+    const lbl=on=>{ b.innerHTML=on?"<b>ABC</b> Maiúsculas ✓":"<b>ABC</b> MAIÚSCULAS"; }; lbl(false);
     cp.parentNode.insertBefore(b,cp);
     cp.addEventListener("click",()=>{window.__capsCopy=(cd.dataset.caps==="1")},true);
-    b.onclick=()=>{ const on=cd.dataset.caps!=="1"; cd.dataset.caps=on?"1":"0"; b.setAttribute("aria-pressed",String(on));
+    b.onclick=()=>{ const on=cd.dataset.caps!=="1"; cd.dataset.caps=on?"1":"0"; b.setAttribute("aria-pressed",String(on)); lbl(on);
       cd.querySelectorAll(".outtext").forEach(el=>{ if(el.closest(".alerts")||el.classList.contains("placeholder")) return;
         if(on){ el.dataset.orig=el.textContent; el.textContent=up(el.textContent); }
         else if(el.dataset.orig!=null&&el.textContent===up(el.dataset.orig)) el.textContent=el.dataset.orig; }); };
@@ -2085,12 +2090,21 @@ function evolucaoTab(pid){
   const go=h("button",{type:"button",class:"btn",id:"evoGo"},"Reorganizar evolução");
   const stop=h("button",{type:"button",class:"btn quiet",id:"evoStop",hidden:true,onclick:()=>ctl&&ctl.abort()},"Parar");
   const st=h("div",{class:"status",id:"evoSt"});
+  const myBtn=h("button",{type:"button",class:"capsbtn",id:"myModelBtn",title:"Usar o seu próprio modelo de evolução (ordem das seções, títulos e estilo)"});
+  const myLbl=()=>{ const on=!!(PREFS.useMyModel&&String(PREFS.myModel||"").trim()); myBtn.setAttribute("aria-pressed",String(on));
+    myBtn.innerHTML=on?"<b>✓</b> Usando meu modelo de evolução":"<b>☰</b> Usar meu modelo de evolução"; }; myLbl();
+  myBtn.onclick=async()=>{
+    if(!String(PREFS.myModel||"").trim()){ st.className="status err"; st.textContent="";
+      st.append("Você ainda não cadastrou o seu modelo. ",h("button",{type:"button",class:"linkbtn",onclick:()=>{area="tools";render();setTimeout(()=>{const t=$("myModel");if(t){try{t.scrollIntoView({block:"center"})}catch(e){};t.focus()}},60)}},"Cadastrar meu modelo em Ferramentas"));
+      return; }
+    PREFS={...PREFS,useMyModel:!PREFS.useMyModel}; myLbl(); await saveTemplates();
+    st.className="status"; st.textContent=PREFS.useMyModel?"Meu modelo ligado: as próximas evoluções seguem a sua ordem, títulos e estilo.":"Meu modelo desligado: as próximas evoluções voltam ao modelo padrão."; };
   lb.append(raw,h("div",{class:"field"},h("label",{class:"label",for:"evoNews"},"Novidades de hoje (o que mudou desde ontem)"),news),
     h("div",{class:"field"},h("label",{class:"label",for:"evoSsvv"},"Sinais vitais · colar da tela de monitorização"),ssvv),
     h("fieldset",{class:"field"},h("legend",{class:"label"},"Dispositivos ",h("span",{class:"opt",text:"opcional"})),devBox,devOther),
     extra,
     h("div",{class:"row small muted"},h("label",{class:"row",style:"gap:6px"},optSplit,"Separar análise e sugestões (não vão na cópia)"),h("span",{hidden:true},tier)),
-    ctxLine,h("div",{class:"row"},go,stop),st);
+    ctxLine,h("div",{class:"row"},myBtn,h("button",{type:"button",class:"linkbtn small",onclick:()=>{area="tools";render();setTimeout(()=>{const t=$("myModel");if(t)try{t.scrollIntoView({block:"center"})}catch(e){}},60)}},"editar meu modelo")),h("div",{class:"row"},go,stop),st);
   L.append(lb);
   // ---- saída
   const R=h("div",{class:"stack"});
@@ -3393,7 +3407,7 @@ function myEvoCard(){
     h("div",{class:"card-b"},
       fld("Meu modelo de evolução","myModel",ta),
       h("label",{class:"row small",style:"gap:6px"},use,"Usar meu modelo nas evoluções (ordem das seções, títulos e estilo)"),
-      h("div",{class:"small muted",text:"Para MAIÚSCULAS, use o botão AA de cada caixa de texto: ele vale só para aquela caixa."}),
+      h("div",{class:"small muted",text:"Para MAIÚSCULAS, use o botão “ABC Mudar para MAIÚSCULAS” de cada caixa: ele vale só para aquela caixa. O botão “Usar meu modelo de evolução” também aparece na tela da evolução de cada paciente."}),
       h("div",{class:"row"},sv),st,
       h("div",{class:"small muted",text:"Cada médico tem o seu: o que você salvar aqui vale só para a sua conta. As regras de segurança continuam: a IA não inventa dados e mantém o plano que você escreveu."})));
 }
