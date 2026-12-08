@@ -211,12 +211,13 @@ button:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-vis
     <div class="seg" role="group" aria-label="Área" id="navSeg">
       <button type="button" id="navPac" aria-pressed="true">Pacientes</button>
       <button type="button" id="navTools" aria-pressed="false">Ferramentas</button>
+      <button type="button" id="navUsers" aria-pressed="false" hidden>Usuários</button>
     </div>
     </div>
   </div>
   <div id="banner" class="banner" hidden></div>
   <main id="view"></main>
-  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 13/11 (1)</span></p>
+  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (1)</span></p>
 </div>
 
 <script>
@@ -886,7 +887,7 @@ async function callClaudeRaw(input,opts){
   try{
     resp=await fetch(cfg.SUPABASE_URL.replace(/\/+$/,"")+"/functions/v1/claude",{method:"POST",signal:opts.signal,
       headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token,"apikey":cfg.SUPABASE_ANON_KEY},
-      body:(()=>{const b=JSON.stringify({messages:toMessages(input,imgs),tier:opts.modelTier||"quick",max_tokens:opts.maxTokens||16000}); D.chars=b.length; return b})()});
+      body:(()=>{const b=JSON.stringify({messages:toMessages(input,imgs),tier:opts.modelTier||"quick",max_tokens:opts.maxTokens||16000,feature:opts.feature||undefined}); D.chars=b.length; return b})()});
     D.status=resp.status; mark("ia");
   }catch(e){ if(e&&e.name==="AbortError") throw {code:"cancelled",text}; throw {code:"upstream_error",detail:"sem conexão com o Supabase"+(e&&e.message?" · "+e.message:"")} }
   if(resp.status===401&&!opts._renewed){
@@ -981,7 +982,7 @@ async function saveTemplates(){
 // ===================== pacientes (armazenamento) =====================
 const P=new Map();               // pid -> objeto
 const pending=new Map(), timers={}, writing={};
-async function upsertPatient(pid,p){const {error}=await SB.from("patients").upsert({id:pid,user_id:UID,data:p,updated_at:new Date().toISOString()});if(error)throw error}
+async function upsertPatient(pid,p){const {error}=await SB.from("patients").upsert({id:pid,user_id:OWNER.get(pid)||UID,data:p,updated_at:new Date().toISOString()});if(error)throw error}
 function save(pid,patch,delay){
   const p=P.get(pid); if(!p) return;
   P.set(pid,deepMerge(p,patch));
@@ -1004,7 +1005,7 @@ async function flush(pid){
 async function createPatient(obj){
   const pid="p-"+uid36();
   const p={kind:"patient",status:"ativo",flags:[],metas:[],labs:[],evo:{},ef:{sel:{},other:{}},impHist:[],createdAt:Date.now(),updatedAt:Date.now(),...obj};
-  P.set(pid,p);
+  P.set(pid,p); OWNER.set(pid,UID);
   if(persist){ try{ await upsertPatient(pid,p) }catch(e){ showBanner("Não consegui salvar o paciente novo. Verifique a conexão e tente de novo."); P.delete(pid); return null } }
   return pid;
 }
@@ -1024,16 +1025,145 @@ const setHosp=x=>{hosp=x;try{localStorage.setItem("evo.hosp",x)}catch(e){};listF
 function hospSelect(id,val){const s=h("select",{class:"in",id},...HOSPS.map(x=>h("option",{value:x},x)));s.value=val&&HOSPS.includes(val)?val:"Jardim Anália";return s}
 $("navPac").onclick=()=>{area="pac";openPid=null;render()};
 $("navTools").onclick=()=>{area="tools";render()};
+$("navUsers").onclick=()=>{area="users";render()};
 
 function render(){
   $("navSeg").hidden=!!gate;
   if(gate){ const v=$("view"); v.textContent=""; v.append(gate==="setup"?setupView():gate==="login"?loginView():h("div",{class:"muted",style:"padding:24px 0",text:"Carregando"})); return }
   $("navPac").setAttribute("aria-pressed",String(area==="pac"));
   $("navTools").setAttribute("aria-pressed",String(area==="tools"));
+  $("navUsers").setAttribute("aria-pressed",String(area==="users"));
   const v=$("view"); v.textContent="";
-  if(area==="tools") v.append(toolsView());
+  if(area==="users"&&isAdmin()) v.append(usersView());
+  else if(area==="tools") v.append(toolsView());
   else if(openPid&&P.has(openPid)) v.append(patientView(openPid));
   else { openPid=null; v.append(listView()); }
+}
+
+// ===================== usuários (só administrador) =====================
+const ADMIN_EMAILS=["renan.merlini@gmail.com","s.fernandoneves8@gmail.com"]; let ME_EMAIL="";
+const OWNER=new Map(), USERS=new Map(); let docFilter=(()=>{try{return localStorage.getItem("evo.docf")||"all"}catch(e){return "all"}})();
+const isMine=id=>!OWNER.has(id)||OWNER.get(id)===UID;
+function ownerLabel(id){const u=OWNER.get(id); if(!u||u===UID) return "Meu"; const x=USERS.get(u); return x?(x.name||x.email):"Outro médico"}
+async function loadUsersMap(){ if(!isAdmin()) return; try{ const d=await adminCall("admin_list"); (d.users||[]).forEach(u=>USERS.set(u.id,{name:u.name,email:u.email})); render() }catch(e){} }
+const isAdmin=()=>ADMIN_EMAILS.includes(ME_EMAIL);
+async function adminCall(action,extra){
+  const session=await getSessionSafe(); if(!session) throw new Error("Seu login venceu. Toque em Sair e entre de novo.");
+  const cfg=getCfg();
+  const r=await fetch(cfg.SUPABASE_URL.replace(/\/+$/,"")+"/functions/v1/claude",{method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token,"apikey":cfg.SUPABASE_ANON_KEY},
+    body:JSON.stringify({action,...(extra||{})})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok){ const m={not_admin:"Só o administrador pode cadastrar médicos.",email_exists:"Este e-mail já tem cadastro.",bad_email:"E-mail inválido.",short_password:"A senha precisa ter pelo menos 8 caracteres.",missing_service_key:"Falta a chave de serviço no servidor.",unknown_action:"A função do Supabase ainda é a versão antiga. Atualize a função (Deploy updates) com o arquivo funcao-claude.ts novo.",no_messages:"A função do Supabase ainda é a versão antiga. Atualize a função (Deploy updates) com o arquivo funcao-claude.ts novo."}; throw new Error(m[d.error]||("Erro "+r.status+(d.error?" · "+d.error:""))) }
+  return d;
+}
+const genPass=()=>{const c="ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";let o="";const a=new Uint32Array(10);crypto.getRandomValues(a);a.forEach(x=>o+=c[x%c.length]);return o};
+const fmtDT=iso=>{if(!iso)return "nunca";const d=new Date(iso);return pad(d.getDate())+"/"+pad(d.getMonth()+1)+"/"+d.getFullYear()+" "+pad(d.getHours())+":"+pad(d.getMinutes())};
+function usersView(){
+  const wrap=h("div",{class:"stack"});
+  const name=h("input",{class:"in",id:"uName",placeholder:"Dra. Fulana de Tal",autocomplete:"off"});
+  const email=h("input",{class:"in",id:"uEmail",type:"email",placeholder:"medico@email.com",autocomplete:"off"});
+  const pass=h("input",{class:"in",id:"uPass",value:genPass(),autocomplete:"off"});
+  const st=h("div",{class:"status",id:"uSt"});
+  const done=h("div",{class:"alerts",hidden:true,style:"border-left-color:var(--ok);background:var(--ok-soft)"});
+  const btn=h("button",{type:"button",class:"btn",text:"Cadastrar médico"});
+  btn.onclick=async()=>{
+    const e=email.value.trim().toLowerCase(), pw=pass.value.trim();
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)){st.className="status err";st.textContent="Digite um e-mail válido.";return}
+    if(pw.length<8){st.className="status err";st.textContent="A senha precisa ter pelo menos 8 caracteres.";return}
+    btn.disabled=true; st.className="status thinking"; st.textContent="Cadastrando";
+    try{
+      await adminCall("admin_create",{email:e,password:pw,name:name.value.trim()});
+      st.className="status"; st.textContent="";
+      done.hidden=false; done.textContent="";
+      const msg="Organizador de Evoluções\nSite: "+location.origin+location.pathname+"\nE-mail: "+e+"\nSenha provisória: "+pw+"\nCada médico vê só os próprios pacientes.";
+      const cp=h("button",{type:"button",class:"btn sm",text:"Copiar mensagem para o médico"}); cp.onclick=async()=>{try{await navigator.clipboard.writeText(msg);cp.textContent="Copiado"}catch(x){}};
+      done.append(h("h4",{style:"color:var(--ok)",text:"Médico cadastrado"}),h("div",{class:"outtext",text:msg}),cp);
+      name.value=""; email.value=""; pass.value=genPass(); loadList();
+    }catch(err){ st.className="status err"; st.textContent=err.message }
+    btn.disabled=false;
+  };
+  const gen=h("button",{type:"button",class:"btn quiet sm",text:"Gerar outra senha"}); gen.onclick=()=>{pass.value=genPass()};
+  wrap.append(h("div",{class:"card"},h("div",{class:"card-h"},h("h3",{text:"Cadastrar novo médico"})),h("div",{class:"card-b"},
+    h("div",{class:"form"},
+      h("label",{class:"field"},h("span",{class:"small muted",text:"Nome"}),name),
+      h("label",{class:"field"},h("span",{class:"small muted",text:"E-mail de login"}),email),
+      h("label",{class:"field"},h("span",{class:"small muted",text:"Senha provisória"}),pass)),
+    h("div",{class:"row",style:"gap:8px;flex-wrap:wrap"},btn,gen),st,done,
+    h("div",{class:"small muted",text:"O médico entra no site com esse e-mail e essa senha. Ele vê só os próprios pacientes e já pode usar a IA."}))));
+  const list=h("div",{class:"stack",id:"uList"},h("div",{class:"muted thinking",text:"Carregando"}));
+  wrap.append(h("div",{class:"card"},h("div",{class:"card-h"},h("h3",{text:"Médicos cadastrados"})),h("div",{class:"card-b"},list)));
+  async function loadList(){
+    try{
+      const d=await adminCall("admin_list"); list.textContent="";
+      const us=(d.users||[]).sort((a,b)=>String(a.email).localeCompare(String(b.email)));
+      if(!us.length){list.append(h("div",{class:"muted",text:"Nenhum usuário."}));return}
+      us.forEach(u=>{
+        const row=h("div",{style:"border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:6px"});
+        const pill=u.admin?h("span",{class:"pill est",text:"Administrador"}):!u.active?h("span",{class:"pill bad",text:"Desativado"}):u.ia?h("span",{class:"pill ok",text:"Ativo"}):h("span",{class:"pill",text:"Sem acesso à IA"});
+        row.append(h("div",{class:"row",style:"gap:8px;flex-wrap:wrap;align-items:center"},h("strong",{text:u.name||u.email}),pill),
+          h("div",{class:"small muted",text:(u.name?u.email+" · ":"")+"cadastro "+fmtDT(u.created_at)+" · último acesso "+fmtDT(u.last_sign_in_at)}));
+        if(!u.admin){
+          const acts=h("div",{class:"row",style:"gap:8px;flex-wrap:wrap"}); const rs=h("div",{class:"status"});
+          const tog=h("button",{type:"button",class:u.active&&u.ia?"btn danger sm":"btn sec sm",text:u.active&&u.ia?"Desativar":"Ativar"});
+          tog.onclick=async()=>{ const on=!(u.active&&u.ia); if(!on&&!confirmInline(tog,"Toque de novo para desativar")) return; tog.disabled=true; try{await adminCall("admin_set_active",{id:u.id,active:on}); loadList()}catch(err){rs.className="status err";rs.textContent=err.message;tog.disabled=false} };
+          const pw=h("button",{type:"button",class:"btn quiet sm",text:"Nova senha"});
+          pw.onclick=async()=>{ const np=genPass(); pw.disabled=true; try{await adminCall("admin_password",{id:u.id,password:np}); rs.className="status"; rs.textContent="Nova senha de "+u.email+": "+np+" (passe ao médico)"}catch(err){rs.className="status err";rs.textContent=err.message} pw.disabled=false };
+          acts.append(tog,pw); row.append(acts,rs);
+        }
+        list.append(row);
+      });
+    }catch(err){ list.textContent=""; list.append(h("div",{class:"status err",text:err.message})) }
+  }
+  loadList();
+  return wrap;
+}
+function confirmInline(btn,label){ if(btn.dataset.armed==="1"){btn.dataset.armed="";return true} const t=btn.textContent; btn.dataset.armed="1"; btn.textContent=label; setTimeout(()=>{if(btn.dataset.armed==="1"){btn.dataset.armed="";btn.textContent=t}},4000); return false }
+
+// ===================== aba AUDITORIA (só Renan e Helena) =====================
+const AUDIT_EMAILS=["renan.merlini@gmail.com","hellenaguedes@hotmail.com"];
+const canAudit=()=>AUDIT_EMAILS.includes(ME_EMAIL);
+const AUDIT_PROMPT="PAPEL E OBJETIVO\nAtue como médico especialista em Clínica Médica, com experiência em enfermaria, pronto-socorro, medicina interna, gestão clínica e auditoria médica. O médico que pede é o responsável pela resposta às auditorias desta equipe; ele confere e assina o texto antes de enviar.\nAvalie criticamente os dados do prontuário (história, evoluções, sinais vitais, exames laboratoriais e de imagem, hipóteses, condutas, pareceres) e elabore a justificativa técnico-médica da internação hospitalar e da sua permanência, com base em medicina baseada em evidências, diretrizes atuais e nos princípios éticos e legais da prática médica.\n\n1. ANÁLISE CLÍNICA\nConsidere a evolução temporal do quadro, comorbidades e fatores de risco, sinais e sintomas, sinais vitais e monitorização, exames, gravidade e potencial de deterioração, hipóteses e diferenciais, investigação necessária, tratamentos instituídos e ajustes, necessidade de monitorização seriada e a possibilidade ou impossibilidade de manejo seguro fora do hospital. Avalie a condição global do paciente, não só o diagnóstico.\n\n2. CRITÉRIOS DE INTERNAÇÃO E DE PERMANÊNCIA\nOrganize o raciocínio em dois eixos, como fazem as auditorias:\n- Gravidade da condição: instabilidade hemodinâmica ou respiratória, disfunção orgânica aguda, alterações metabólicas ou hidroeletrolíticas relevantes, infecção grave, descompensação de doença crônica, fragilidade e vulnerabilidade quando documentadas.\n- Intensidade do cuidado: medicação endovenosa (antibiótico, hidratação, reposição monitorizada), monitorização clínica ou laboratorial frequente, investigação que exige ambiente hospitalar, procedimentos, avaliação por especialistas, e ausência de condições clínicas ou sociais documentadas para seguimento ambulatorial seguro.\nMostre por que o hospital oferecia, naquele momento, cuidado que não podia ser substituído pelo ambulatório. Diferencie necessidade de internação de simples necessidade de consulta ou exame.\nQuando a auditoria contestar dias de permanência, justifique o período questionado dia a dia ou por fases, com o que foi feito e o que ainda impedia a alta em cada momento (ex.: antibiótico endovenoso em curso, aguardo de exame decisivo, piora laboratorial, aguardo de parecer ou procedimento).\n\n3. RESPOSTA A QUESTIONAMENTO OU GLOSA\nSe houver questionamento, identifique o fundamento, os critérios contestados, os dados do prontuário que sustentam a internação e o que não ficou bem explicitado. Responda diretamente ao ponto questionado, de forma técnica, respeitosa e sem confronto com a auditoria.\n\n4. FUNDAMENTAÇÃO CIENTÍFICA\nUse diretrizes de sociedades brasileiras (AMB e sociedades de especialidade), Ministério da Saúde e ANVISA quando aplicável, e guidelines internacionais reconhecidos. Cite no máximo 3 ou 4 referências, só as que você tem certeza de que existem, com sociedade, título e ano. Se não tiver certeza do ano, cite sem o ano. Nunca invente referência, DOI, página, critério diagnóstico ou recomendação, e não cite referência apenas para dar aparência de embasamento.\n\n5. ÉTICA\nNão invente, não acrescente e não presuma dados que não estejam documentados. Não modifique fatos retrospectivamente, não exagere a gravidade, não crie instabilidade, riscos ou indicações inexistentes, não justifique tratamentos não realizados. Não confunda possibilidade de agravamento com agravamento documentado. Diferencie fatos documentados, inferências clínicas e possibilidades. Reconheça fragilidades da documentação. O objetivo é demonstrar a pertinência clínica da internação, não produzir defesa artificial.\n\n6. FORMATO DA RESPOSTA\nPrimeira parte, que o médico copia e envia à auditoria:\nJUSTIFICATIVA TÉCNICO-MÉDICA\nTexto discursivo, sem tópicos, em 2 a 4 parágrafos (cerca de 250 a 450 palavras): identificação clínica resumida com datas, quadro e dados objetivos que motivaram a internação, raciocínio que fundamentou a decisão, intensidade do cuidado prestado, riscos da condução ambulatorial naquele momento e, quando houver, resposta direta ao questionamento. Se pertinente, mencione as diretrizes no próprio texto de forma natural (sociedade e ano). Linguagem técnico-médica, formal, objetiva e natural, como manifestação de um médico experiente, sem frases prontas, sem repetições e sem expressões vagas. Não use travessão.\nSe os dados não sustentarem a internação ou o período questionado, não construa argumento artificial: escreva na primeira parte apenas uma frase dizendo que, com os dados disponíveis, a justificativa não encontra respaldo suficiente, e explique na segunda parte.\n\nSegunda parte, de uso interno do médico (não vai para a auditoria), depois da linha de separação:\nANÁLISE DA INDICAÇÃO: se a internação e a permanência são justificáveis e os principais fundamentos, em poucas linhas.\nELEMENTOS FAVORÁVEIS: dados objetivos do prontuário que sustentam a decisão, com data.\nFRAGILIDADES DA DOCUMENTAÇÃO: o que poderia estar mais bem registrado, sem sugerir incluir fatos que não ocorreram.\nDADOS QUE FALTAM: informações que tornariam a conclusão mais segura, se houver.\nREFERÊNCIAS: as diretrizes citadas, para o médico conferir antes de enviar.\nNessa segunda parte, use tópicos curtos com hífen.\n\nDIRETRIZ FINAL\nSeja criterioso, crítico e independente. Não parta do pressuposto de que toda internação deve ser defendida. Prioridade: precisão técnico-científica, coerência clínica, ética médica, segurança do paciente e qualidade da documentação.\n";
+function auditTab(pid){
+  const p=P.get(pid), g=h("div",{class:"grid2"});
+  const q=h("textarea",{class:"in",id:"audQ",rows:"5",placeholder:"Cole aqui a pergunta, glosa ou contestação da auditoria. Em branco, a IA faz a justificativa geral da internação."});
+  const per=h("input",{class:"in",id:"audPer",placeholder:"ex.: diárias de 14/11 a 18/11",autocomplete:"off"});
+  const extra=h("textarea",{class:"in",id:"audX",rows:"5",placeholder:"Opcional: cole trechos do prontuário que não estão no site (evolução do dia questionado, prescrição, sinais vitais, laudos)."});
+  const go=h("button",{type:"button",class:"btn"},"Gerar justificativa");
+  const oc=outCard("Justificativa para a auditoria","aud","","A justificativa aparece aqui, pronta para copiar. A análise interna fica embaixo, em amarelo, e não vai na cópia.",p,"Justificativa técnico-médica");
+  oc.al.querySelector("h4").textContent="Análise interna · não enviar à auditoria";
+  go.onclick=async()=>{
+    const pp=P.get(pid);
+    const prompt=AUDIT_PROMPT+"\n\nREGRAS DE SAÍDA:\n- Sem markdown, sem asteriscos. Não use travessão.\n- Escreva a primeira parte, depois uma linha contendo apenas "+MARK+", depois a segunda parte.\n- Nunca escreva valor de exame, sinal vital, dose ou data que não esteja nos dados abaixo.\n\n"+
+      [fullContext(pp,{imp:true}),(pp.imgs||[]).length?"EXAMES DE IMAGEM:\n"+imgsContext(pp):"",(pp.pareceres||[]).length?"PARECERES:\n"+pareceresContext(pp):"",
+       per.value.trim()?"PERÍODO QUESTIONADO: "+per.value.trim():"",extra.value.trim()?"TRECHOS DO PRONTUÁRIO COLADOS PELO MÉDICO:\n"+extra.value.trim():"",
+       q.value.trim()?"QUESTIONAMENTO DA AUDITORIA:\n"+q.value.trim():"SEM QUESTIONAMENTO ESPECÍFICO: faça a justificativa geral da internação e da permanência até hoje."].filter(Boolean).join("\n\n");
+    const r=await streamDoc({pid,feature:"auditoria",btns:[go],out:oc.out,al:oc.al,alt:oc.alt,split:true,st:oc.st,ok:"Justificativa pronta e salva. Confira dados e referências antes de enviar.",empty:"A justificativa aparece aqui.",prompt});
+    if(r&&r.main){ save(pid,{auditorias:[...(P.get(pid).auditorias||[]),{id:uid36(),date:todayISO(),at:Date.now(),quest:q.value.trim(),periodo:per.value.trim(),texto:r.main,analise:r.alerts||""}]},0); const l=$("audList"); if(l) l.replaceWith(audList(pid)); }
+  };
+  g.append(h("div",{class:"stack"},
+    h("div",{class:"card"},h("div",{class:"card-h"},h("h3",{text:"Responder auditoria"})),h("div",{class:"card-b"},
+      fld("Questionamento da auditoria","audQ",q),fld("Período em questão (opcional)","audPer",per),fld("Trechos extras do prontuário (opcional)","audX",extra),
+      h("div",{class:"row"},go),
+      h("div",{class:"small muted",text:"A IA usa tudo o que está na ficha (evoluções, exames, imagem, pareceres, antibiótico) mais o que você colar aqui. Confira cada dado e as referências antes de enviar."}))),
+    oc.card));
+  g.append(audList(pid));
+  return g;
+}
+function audList(pid){
+  const l=(P.get(pid).auditorias||[]).slice().reverse();
+  const b=h("div",{class:"card-b"}), st=h("div",{class:"status"});
+  if(!l.length) b.append(h("div",{class:"muted",text:"Nenhuma justificativa gerada para este paciente."}));
+  l.forEach(x=>{
+    const cp=h("button",{type:"button",class:"btn sec sm"},"Copiar"); cp.onclick=()=>copyText(x.texto,st,"Copiado.");
+    const del=h("button",{type:"button",class:"btn quiet sm"},"excluir");
+    armed(del,"confirmar",()=>{save(pid,{auditorias:(P.get(pid).auditorias||[]).filter(y=>y.id!==x.id)},0);const c=$("audList");if(c)c.replaceWith(audList(pid))});
+    b.append(h("div",{class:"hist-item"},h("div",{class:"row"},h("strong",{text:fmtDMY(x.date)}),x.periodo?h("span",{class:"pill",text:x.periodo}):null,h("span",{class:"spacer"}),cp,del),
+      x.quest?h("div",{class:"small muted",text:"Questionamento: "+x.quest.slice(0,220)+(x.quest.length>220?"...":"")}):null,
+      h("div",{class:"outtext",text:x.texto})));
+  });
+  b.append(st);
+  return h("div",{class:"card",id:"audList"},h("div",{class:"card-h"},h("h3",{text:"Justificativas anteriores"})),b);
 }
 
 // ===================== lista =====================
@@ -1047,7 +1177,10 @@ function metaLine(p){
   return bits.join(" · ");
 }
 function listView(){
-  const every=[...P.entries()].map(([id,p])=>({id,...p}));
+  const owners=isAdmin()?[...new Set([...P.keys()].map(id=>OWNER.get(id)||UID))]:[];
+  if(isAdmin()&&docFilter!=="all"&&docFilter!=="mine"&&!owners.includes(docFilter)) docFilter="all";
+  const docOk=id=>!isAdmin()||docFilter==="all"||(docFilter==="mine"?isMine(id):OWNER.get(id)===docFilter);
+  const every=[...P.entries()].filter(([id])=>docOk(id)).map(([id,p])=>({id,...p}));
   const all=every.filter(inHosp);
   const nH=x=>every.filter(p=>(p.status||"ativo")==="ativo"&&(x==="Todos"||hospOf(p)===x)).length;
   const hrow=h("div",{class:"chips hosps",role:"tablist","aria-label":"Hospital"},...[...HOSPS,"Todos"].map(x=>h("button",{type:"button",class:"chip","aria-pressed":String(hosp===x),onclick:()=>setHosp(x)},x+" ("+nH(x)+")")));
@@ -1060,7 +1193,14 @@ function listView(){
     h("button",{type:"button",class:"btn sec",onclick:()=>{const c=censusPanelEl();c.hidden=!c.hidden}},"Importar censo"),
     h("button",{type:"button",class:"btn",onclick:()=>{$("newForm").hidden=!$("newForm").hidden;if(!$("newForm").hidden)$("nfNome").focus()}},"+ Novo paciente")
   );
-  wrap.append(hrow, filt, censusPanelEl(), newPatientForm());
+  const setDoc=v=>{docFilter=v;try{localStorage.setItem("evo.docf",v)}catch(e){};render()};
+  const labU=u=>{const x=USERS.get(u);return x?(x.name||x.email):"Outro médico"};
+  const others=owners.filter(u=>u!==UID).sort((a,b)=>labU(a).localeCompare(labU(b),"pt-BR"));
+  const drow=isAdmin()?h("div",{class:"chips","aria-label":"Médico"},h("span",{class:"small muted",text:"Médico:"}),
+    h("button",{type:"button",class:"chip","aria-pressed":String(docFilter==="all"),onclick:()=>setDoc("all")},"Todos"),
+    h("button",{type:"button",class:"chip","aria-pressed":String(docFilter==="mine"),onclick:()=>setDoc("mine")},"Meus"),
+    ...others.map(u=>h("button",{type:"button",class:"chip","aria-pressed":String(docFilter===u),onclick:()=>setDoc(u)},labU(u)))):null;
+  wrap.append(hrow, drow, filt, censusPanelEl(), newPatientForm());
   { const c=censusPanelEl(), t=c.querySelector("h3"); if(t) t.textContent="Importar censo · "+(hosp==="Todos"?"escolha o hospital acima":hosp); const g=c.querySelector("#censusGo"); if(g) g.disabled=hosp==="Todos"; }
   if(listFilter==="ativo"&&list.length){
     const nv=list.filter(visitedToday).length, first=list.find(p=>!visitedToday(p));
@@ -1081,7 +1221,7 @@ function listView(){
       grid.append(h("button",{type:"button",class:"pcard",onclick:()=>{openPid=p.id;tab="beira";render();window.scrollTo(0,0)}},
         h("span",{class:"bed",text:p.leito||"-"}),
         h("span",{class:"pname",text:p.nome||"Sem nome"}),
-        h("span",{class:"pmeta",text:[hosp==="Todos"?hospOf(p):"",metaLine(p),p.hd].filter(Boolean).join(" · ")||"Sem dados de cadastro"}),
+        h("span",{class:"pmeta",text:[isAdmin()&&!isMine(p.id)?"Dr(a). "+ownerLabel(p.id):"",hosp==="Todos"?hospOf(p):"",metaLine(p),p.hd].filter(Boolean).join(" · ")||"Sem dados de cadastro"}),
         h("span",{class:"row"},visitedToday(p)?h("span",{class:"pill est",text:"Visitado hoje"}):null,p.imp&&p.imp.text?trendPill(p.imp.trend):null,h("span",{class:"pmeta",text:"atualizado "+fmtStamp(p.updatedAt)})),
         (p.flags||[]).length?flags:null
       ));
@@ -1115,14 +1255,14 @@ function newPatientForm(){
 function fld(label,id,input,cls){return h("div",{class:"field"+(cls?" "+cls:"")},h("label",{class:"label",for:id,text:label}),input)}
 
 // ===================== ficha do paciente =====================
-const TABS=[["beira","Beira leito"],["resumo","Resumo"],["evolucao","Evolução"],["apoio","Apoio clínico"],["exame","Exame físico"],["exames","Exames"],["imagem","Imagem"],["parecer","Pareceres"],["alta","Alta"]];
+const TABS=[["beira","Beira leito"],["resumo","Resumo"],["evolucao","Evolução"],["apoio","Apoio clínico"],["exame","Exame físico"],["exames","Exames"],["imagem","Imagem"],["parecer","Pareceres"],["alta","Alta"],["audit","Auditoria"]];
 function patientView(pid){
   const p=P.get(pid);
   const wrap=h("div",{class:"stack"});
   wrap.append(roundBar(pid));
   wrap.append(h("div",{id:"phead"},patientHead(pid)));
   const nAlta=autoAlerts(p).filter(a=>a.sev==="alta").length+((p.apoio||{}).itens||[]).filter(x=>!x.dismissed&&!x.done&&x.prioridade==="alta").length;
-  const tabs=h("div",{class:"tabs",role:"tablist"},...TABS.map(([k,l])=>h("button",{type:"button",role:"tab","aria-selected":String(tab===k),onclick:()=>{tab=k;render()}},l,k==="apoio"&&nAlta?h("span",{class:"tabcount",text:nAlta}):null)));
+  const tabs=h("div",{class:"tabs",role:"tablist"},...TABS.filter(([k])=>k!=="audit"||canAudit()).map(([k,l])=>h("button",{type:"button",role:"tab","aria-selected":String(tab===k),onclick:()=>{tab=k;render()}},l,k==="apoio"&&nAlta?h("span",{class:"tabcount",text:nAlta}):null)));
   wrap.append(tabs);
   const body=h("div",{id:"tabBody"});
   body.append(tabContent(pid));
@@ -1237,7 +1377,7 @@ function metasCard(pid){
   card.append(b);
   return card;
 }
-function tabContent(pid){return tab==="racio"?racioTab(pid):tab==="imagem"?imagemTab(pid):tab==="parecer"?parecerTab(pid):tab==="alta"?altaTab(pid):tab==="apoio"?apoioTab(pid):tab==="beira"?beiraTab(pid):tab==="resumo"?resumoTab(pid):tab==="evolucao"?evolucaoTab(pid):tab==="exame"?exameTab(pid):examesTab(pid)}
+function tabContent(pid){return tab==="audit"&&canAudit()?auditTab(pid):tab==="racio"?racioTab(pid):tab==="imagem"?imagemTab(pid):tab==="parecer"?parecerTab(pid):tab==="alta"?altaTab(pid):tab==="apoio"?apoioTab(pid):tab==="beira"?beiraTab(pid):tab==="resumo"?resumoTab(pid):tab==="evolucao"?evolucaoTab(pid):tab==="exame"?exameTab(pid):examesTab(pid)}
 function rerenderTab(pid){const b=$("tabBody");if(!b||openPid!==pid)return;b.textContent="";b.append(tabContent(pid))}
 
 // ===================== EXAME FÍSICO =====================
@@ -2210,7 +2350,7 @@ async function streamDoc(o){
   const tick=setInterval(()=>{if(!got&&o.st.isConnected)o.st.textContent="Escrevendo · "+Math.round((Date.now()-T0)/1000)+" s"},1000);
   const show=t=>{t=tidyText(t); try{ const pp=o.pid&&P.get(o.pid); if(pp) t=fillSlots(t,pp); else t=t.replace(/^[ \t-]*\[\[\s*(LABS|IMAGEM|CONTROLES)\s*\]\][ \t]*\n?/gm,""); }catch(e){} const s=splitOut(t,!!o.split); if(o.out&&o.out.isConnected){o.out.className="outtext";o.out.textContent=s.evo} if(o.al&&o.al.isConnected){o.al.hidden=!s.alerts;o.alt.textContent=s.alerts} return s};
   try{
-    const r=await sample(o.prompt,{cache:false,modelTier:o.tier||curTier(),onText:({text})=>{got=true;show(text)}});
+    const r=await sample(o.prompt,{cache:false,modelTier:o.tier||curTier(),feature:o.feature,onText:({text})=>{got=true;show(text)}});
     const s=show(r.text);
     o.st.className=r.truncated?"status err":"status"; o.st.textContent=r.truncated?"O texto foi cortado no limite de tamanho. Revise o final.":(o.ok||"Pronto e salvo.");
     const nw=unknownNums(s.evo,o.prompt); if(nw.length){o.st.className="status err";o.st.textContent+=" Confira estes números, que não estão nos dados: "+nw.join(" · ")+"."}
@@ -2896,7 +3036,7 @@ async function readCensus(file,paste,st,prev,go){
   finally{ go.disabled=false; }
 }
 function buildCensusRows(list){
-  const existing=[...P.entries()].filter(([id,p])=>hospOf(p)===hosp).map(([id,p])=>({id,p,k:normName(p.nome)}));
+  const existing=[...P.entries()].filter(([id,p])=>hospOf(p)===hosp&&isMine(id)).map(([id,p])=>({id,p,k:normName(p.nome)}));
   censusRows=list.map(x=>{
     const k=normName(x.nome); const m=existing.find(e=>e.k===k);
     const leito=String(x.leito||"").trim();
@@ -3297,21 +3437,22 @@ function applyRow(id,d){
   let o=clone(d); if(pending.has(id)) o=deepMerge(o,pending.get(id)); P.set(id,o);
 }
 async function loadAll(){
-  const {data,error}=await SB.from("patients").select("id,data"); if(error) throw error;
-  const seen=new Set(); (data||[]).forEach(r=>{seen.add(r.id);applyRow(r.id,r.data)});
+  const {data,error}=await SB.from("patients").select("id,data,user_id"); if(error) throw error;
+  const seen=new Set(); (data||[]).forEach(r=>{seen.add(r.id);if(r.user_id)OWNER.set(r.id,r.user_id);applyRow(r.id,r.data)});
   [...P.keys()].forEach(k=>{if(!seen.has(k)&&!pending.has(k)&&!writing[k])P.delete(k)});
 }
 let rtChannel=null;
 async function startSession(session){
   UID=session.user.id; persist=true; gate=null; sampleP=Promise.resolve(sampleFn);
-  $("acct").hidden=false; $("acctEmail").textContent=session.user.email||"";
+  $("acct").hidden=false; $("acctEmail").textContent=session.user.email||""; ME_EMAIL=String(session.user.email||"").toLowerCase(); $("navUsers").hidden=!isAdmin();
   try{const {data}=await SB.from("settings").select("data").eq("user_id",UID).maybeSingle();const d=data&&data.data;if(d&&Array.isArray(d.templates)&&d.templates.length){templates=mergeDefaults(clone(d.templates));try{localStorage.setItem(LS_T,JSON.stringify(templates))}catch(e){}}}catch(e){}
+  loadUsersMap();
   try{ await loadAll() }catch(e){ showBanner("Não consegui carregar seus pacientes. Confira a internet e se o banco foi criado (passo 2 do guia).") }
   render();
   if(!rtChannel){
     rtChannel=SB.channel("pacientes-"+UID).on("postgres_changes",{event:"*",schema:"public",table:"patients"},pl=>{
       if(pl.eventType==="DELETE"){const id=pl.old&&pl.old.id; if(id&&P.has(id)&&!pending.has(id)&&!writing[id]) P.delete(id)}
-      else if(pl.new&&pl.new.user_id===UID) applyRow(pl.new.id,pl.new.data);
+      else if(pl.new&&(pl.new.user_id===UID||isAdmin())){ if(pl.new.user_id) OWNER.set(pl.new.id,pl.new.user_id); applyRow(pl.new.id,pl.new.data); }
       refreshFromRemote();
     }).subscribe();
   }
