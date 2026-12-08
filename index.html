@@ -19,6 +19,10 @@
 html{-webkit-text-size-adjust:100%}
 :root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 body{margin:0}
+.capswrap{position:relative;display:block}
+.capsbtn{position:absolute;right:8px;bottom:8px;z-index:2;font:700 11px/1 var(--body,system-ui);letter-spacing:.04em;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:var(--surface);color:var(--muted);cursor:pointer;opacity:.9}
+.capsbtn.inhdr{position:static;margin-right:6px}
+.capsbtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);opacity:1}
 img{max-width:100%}
 [hidden]{display:none!important}
 /* Identidade Merlini Gestão Médica: azul da marca, títulos em serifada slab, textos em geométrica. Layout: lista de leitos -> ficha do paciente em abas; ferramentas avulsas em aba própria. Azul de caneta como único acento; âmbar = achado alterado, vermelho = fora da referência */
@@ -217,7 +221,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-vis
   </div>
   <div id="banner" class="banner" hidden></div>
   <main id="view"></main>
-  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (2)</span></p>
+  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (4)</span></p>
 </div>
 
 <script>
@@ -749,7 +753,7 @@ function daysSince(iso){if(!iso)return null;const a=new Date(iso+"T00:00:00"),b=
 const num=v=>(typeof v==="number"&&isFinite(v))?v.toLocaleString("pt-BR",{maximumFractionDigits:2,useGrouping:false}):String(v);
 function deepMerge(a,b){const o=Array.isArray(a)?a.slice():{...(a||{})};for(const[k,v]of Object.entries(b||{})){o[k]=(v&&typeof v==="object"&&!Array.isArray(v)&&a&&typeof a[k]==="object"&&!Array.isArray(a[k]))?deepMerge(a[k],v):v}return o}
 const clone=o=>JSON.parse(JSON.stringify(o));
-function copyText(txt,statusEl,ok){ txt=tidyText(txt);
+function copyText(txt,statusEl,ok){ txt=tidyText(txt); try{ const cd=statusEl&&statusEl.closest&&statusEl.closest(".card"); const fl=window.__capsCopy; window.__capsCopy=false; if(fl||(cd&&cd.dataset.caps==="1")){ const i=txt.indexOf(MARK); txt=i<0?txt.toUpperCase():txt.slice(0,i).toUpperCase(); } }catch(e){}
   const done=m=>{if(statusEl){statusEl.className="status";statusEl.textContent=m}};
   if(navigator.clipboard&&navigator.clipboard.writeText){
     navigator.clipboard.writeText(txt).then(()=>done(ok||"Copiado."),()=>done("Não consegui copiar. Selecione o texto e copie pelo aparelho."));
@@ -986,7 +990,7 @@ ${String(PREFS.myModel).trim()}
 - Os dados que aparecem no modelo são apenas exemplo de formato: nunca copie valores, nomes, datas ou condutas dele.
 - Continuam valendo: não inventar dados, manter o plano escrito pelo médico, conduta em primeira pessoa e os marcadores [[LABS]], [[IMAGEM]] e [[CONTROLES]] onde o modelo tiver exames laboratoriais, de imagem e sinais vitais.
 `; }
-function capsMain(t){ t=String(t||""); if(!PREFS.caps) return t; const i=t.indexOf(MARK); return i<0?t.toUpperCase():t.slice(0,i).toUpperCase()+t.slice(i); }
+function capsMain(t){ t=String(t||""); if(true) return t; const i=t.indexOf(MARK); return i<0?t.toUpperCase():t.slice(0,i).toUpperCase()+t.slice(i); }
 async function saveTemplates(){
   try{localStorage.setItem(LS_T,JSON.stringify(templates));localStorage.setItem("evo.prefs",JSON.stringify(PREFS))}catch(e){}
   if(persist){try{const {error}=await SB.from("settings").upsert({user_id:UID,data:{templates,prefs:PREFS},updated_at:new Date().toISOString()});if(error)throw error}catch(e){showBanner("Não consegui salvar o modelo na sua conta. Ele ficou salvo só neste aparelho.")}}
@@ -1053,6 +1057,41 @@ function render(){
   else { openPid=null; v.append(listView()); }
 }
 
+
+// ===================== botão AA: MAIÚSCULAS por caixa de texto =====================
+(function(){
+  const up=x=>String(x||"").toUpperCase();
+  function decoTA(ta){
+    if(ta.dataset.capsDone||ta.id==="tplText"||ta.closest(".capswrap")) return; ta.dataset.capsDone="1";
+    const w=document.createElement("span"); w.className="capswrap"; ta.parentNode.insertBefore(w,ta); w.appendChild(ta);
+    const b=document.createElement("button"); b.type="button"; b.className="capsbtn"; b.textContent="AA"; b.title="MAIÚSCULAS nesta caixa"; b.setAttribute("aria-pressed","false"); w.appendChild(b);
+    const force=()=>{ if(ta.dataset.caps!=="1") return; const v=ta.value, u=up(v); if(v!==u){ const s=ta.selectionStart,e=ta.selectionEnd; ta.value=u; try{ta.setSelectionRange(s,e)}catch(x){} } };
+    ta.addEventListener("input",force,true);
+    b.onclick=()=>{ const on=ta.dataset.caps!=="1";
+      if(on){ ta.dataset.orig=ta.value; ta.dataset.caps="1"; ta.value=up(ta.value); }
+      else { ta.dataset.caps="0"; if(ta.dataset.orig!=null&&ta.value===up(ta.dataset.orig)) ta.value=ta.dataset.orig; }
+      b.setAttribute("aria-pressed",String(on)); ta.dispatchEvent(new Event("input",{bubbles:true})); ta.focus(); };
+  }
+  function decoCard(cd){
+    if(cd.dataset.capsDone) return; const hd=cd.querySelector(":scope > .card-h"); if(!hd) return;
+    const cp=[...hd.querySelectorAll("button")].find(x=>/^\s*Copiar\s*$/i.test(x.textContent)); if(!cp) return; cd.dataset.capsDone="1";
+    const b=document.createElement("button"); b.type="button"; b.className="capsbtn inhdr"; b.textContent="AA"; b.title="MAIÚSCULAS neste texto (vale também para o Copiar)"; b.setAttribute("aria-pressed","false");
+    cp.parentNode.insertBefore(b,cp);
+    cp.addEventListener("click",()=>{window.__capsCopy=(cd.dataset.caps==="1")},true);
+    b.onclick=()=>{ const on=cd.dataset.caps!=="1"; cd.dataset.caps=on?"1":"0"; b.setAttribute("aria-pressed",String(on));
+      cd.querySelectorAll(".outtext").forEach(el=>{ if(el.closest(".alerts")||el.classList.contains("placeholder")) return;
+        if(on){ el.dataset.orig=el.textContent; el.textContent=up(el.textContent); }
+        else if(el.dataset.orig!=null&&el.textContent===up(el.dataset.orig)) el.textContent=el.dataset.orig; }); };
+  }
+  function scan(root){ (root.querySelectorAll?root:document).querySelectorAll("textarea").forEach(decoTA); document.querySelectorAll(".card").forEach(decoCard); }
+  const mo=new MutationObserver(ms=>{ let need=false; for(const m of ms){ if(m.addedNodes&&m.addedNodes.length) need=true;
+      const el=m.target&&(m.target.nodeType===3?m.target.parentElement:m.target);
+      const cd=el&&el.closest&&el.closest(".card"); const ot=el&&el.closest&&el.closest(".outtext");
+      if(cd&&cd.dataset.caps==="1"&&ot&&!ot.closest(".alerts")&&!ot.classList.contains("placeholder")&&ot.textContent!==up(ot.textContent)) ot.textContent=up(ot.textContent); }
+    if(need) scan(document); });
+  const start=()=>{ scan(document); mo.observe(document.body,{childList:true,subtree:true,characterData:true}); };
+  if(document.readyState==="loading") document.addEventListener("DOMContentLoaded",start); else start();
+})();
 // ===================== usuários (só administrador) =====================
 const ADMIN_EMAILS=["renan.merlini@gmail.com","s.fernandoneves8@gmail.com"]; let ME_EMAIL="";
 const OWNER=new Map(), USERS=new Map(); let docFilter=(()=>{try{return localStorage.getItem("evo.docf")||"all"}catch(e){return "all"}})();
@@ -1859,8 +1898,9 @@ Estável clínica e hemodinamicamente, em melhora da dor abdominal.
   Siga essa estrutura:
   1) Parágrafo de abertura em primeira pessoa ("Encontro paciente...", "Checo controles..."), juntando em texto corrido e bem encadeado tudo o que veio do beira leito e dos controles, inclusive o que está normal: acompanhante com nome e parentesco quando houver ("acompanhada do filho Carlos"), estado hemodinâmico, respiração e O2, consciência, sono ("refere sono reparador"), dor, náuseas, diurese, evacuação, aceitação alimentar e mobilidade. Escreva como um médico escreveria, não como lista: "Sono bom." sozinho não; "refere sono reparador e nega dor" sim. Quando algo estiver alterado, escreva do mesmo jeito, só trocando o trecho (ex.: "sonolenta, porém despertável", "evacuação ausente há 3 dias", "em cateter nasal a 2 L/min"). Depois, queixas ("Sem queixas no momento." ou a queixa). Feche com "Checo controles," e o resumo dos controles e dos exames em uma frase (ex.: "Checo controles, afebril, PA estável, e exames com Creat em queda.").
   2) Tópicos curtos com hífen, cada um terminando em ";", só com o que é específico do dia: queixas e achados, intercorrências, resposta ao tratamento, pareceres, exames que mudaram. Sem repetir o parágrafo.
-  3) Fechando a seção, a impressão do caso numa linha própria, SEM hífen no início, como frase de texto corrido que começa com letra maiúscula e termina com ponto, no mesmo tom (ex.: "Estável clínica e hemodinamicamente, em melhora do quadro infeccioso.", "Em melhora do quadro respiratório e da função renal, mantém hiperglicemia, ajusto insulina."). Nunca coloque a impressão como tópico com "-".
+  3) Fechando a seção, a impressão do caso numa linha própria, SEM hífen no início, como frase de texto corrido que começa com letra maiúscula e termina com ponto, no mesmo tom (ex.: "Em melhora do quadro infeccioso, sem novas queixas.", "Em melhora do quadro respiratório e da função renal, mantém hiperglicemia, ajusto insulina."). Nunca coloque a impressão como tópico com "-".
   Nos tópicos do item 2, não repita o que já está no parágrafo de abertura.
+  A frase final não repete a estabilidade que a abertura já registrou (hemodinamicamente estável, controles estáveis): não comece com "Estável clínica e hemodinamicamente"; traga só a tendência do quadro (melhora, piora, inalterado) e o que pesa na conduta, com redação variada de um dia para o outro.
 - Impressão clínica: é a frase final da seção Evolução (item 3 acima), sem hífen no começo e sem a palavra "Impressão:": se está em melhora, piora ou estável e em que se baseia, em poucas palavras. Só compare exame com valor anterior quando os dois valores estiverem escritos nos dados; sem valor anterior nos dados, não compare e não cite valor anterior. Deve soar como o médico escreve no prontuário, nunca como resumo de IA.`;
 function buildEvoPrompt(p,raw,extra,split){
   const t=tpl("evolucao");
@@ -1940,6 +1980,12 @@ function impNoDash(t){
   let k=j-1; while(k>si&&!L[k].trim()) k--;
   if(k>si&&/^\s*-\s+/.test(L[k])&&/\b(est[aá]vel|melhora|piora|evolui|inalterad|sem mudan)/i.test(L[k])){
     let s=L[k].replace(/^\s*-\s+/,"").trim().replace(/[;,.]\s*$/,""); L[k]=s.charAt(0).toUpperCase()+s.slice(1)+"."; }
+  // não repetir a estabilidade já dita na abertura
+  if(k>si+1){
+    const open=L.slice(si+1,k).join(" "), STB=/hemodinamicamente\s+est[aá]vel|est[aá]vel\s+(?:cl[ií]nica\s+e\s+)?hemodinamicamente|est[aá]ve(?:l|is)\b/i;
+    const m=L[k].match(/^(\s*)(?:paciente\s+)?(?:segue\s+|mant[eé]m-se\s+|mant[eé]m\s+)?est[aá]vel\s+(?:cl[ií]nica\s+e\s+hemodinamicamente|hemodinamicamente|cl[ií]nica\s+e\s+hemodin[aâ]micamente)\s*[,;]?\s*(?:e\s+)?/i);
+    if(m&&STB.test(open)){ const rest=L[k].slice(m[0].length).trim(); if(rest.length>3) L[k]=m[1]+rest.charAt(0).toUpperCase()+rest.slice(1); }
+  }
   return L.join("\n");
 }
 function imgShort(x){
@@ -2321,7 +2367,7 @@ function insertIntoPlan(evo,lines){
   if(!lines.length) return evo;
   const L=String(evo).split("\n");
   const pi=L.findIndex(l=>/^\s*\|?\s*#*\s*(Plano( Terap[eê]utico)?|Conduta)\s*:?\s*$/i.test(l)||/^\s*\|?\s*(Plano Terap[eê]utico|Conduta)\s*:/i.test(l));
-  const add=lines.map(t=>"- "+(PREFS.caps?String(t).toUpperCase():t));
+  const add=lines.map(t=>"- "+t);
   if(pi<0) return String(evo).replace(/\s+$/,"")+"\n"+add.join("\n");
   let j=pi+1;
   while(j<L.length&&!/^\s*\|\s*\S/.test(L[j])&&!/^\s*#*\s*(Metas para alta|Metas e Pend|Planejamento de Alta|Metas Multidisciplinares|An[aá]lise Cr[ií]tica)/i.test(L[j])) j++;
@@ -2362,7 +2408,7 @@ async function streamDoc(o){
   if(o.al) o.al.hidden=true;
   const T0=Date.now(); let got=false;
   const tick=setInterval(()=>{if(!got&&o.st.isConnected)o.st.textContent="Escrevendo · "+Math.round((Date.now()-T0)/1000)+" s"},1000);
-  const show=t=>{t=tidyText(t); try{ const pp=o.pid&&P.get(o.pid); if(pp) t=fillSlots(t,pp); else t=t.replace(/^[ \t-]*\[\[\s*(LABS|IMAGEM|CONTROLES)\s*\]\][ \t]*\n?/gm,""); }catch(e){} const s=splitOut(t,!!o.split); if(PREFS.caps&&o.feature!=="auditoria") s.evo=String(s.evo||"").toUpperCase(); if(o.out&&o.out.isConnected){o.out.className="outtext";o.out.textContent=s.evo} if(o.al&&o.al.isConnected){o.al.hidden=!s.alerts;o.alt.textContent=s.alerts} return s};
+  const show=t=>{t=tidyText(t); try{ const pp=o.pid&&P.get(o.pid); if(pp) t=fillSlots(t,pp); else t=t.replace(/^[ \t-]*\[\[\s*(LABS|IMAGEM|CONTROLES)\s*\]\][ \t]*\n?/gm,""); }catch(e){} const s=splitOut(t,!!o.split); if(o.out&&o.out.isConnected){o.out.className="outtext";o.out.textContent=s.evo} if(o.al&&o.al.isConnected){o.al.hidden=!s.alerts;o.alt.textContent=s.alerts} return s};
   try{
     const r=await sample(o.prompt,{cache:false,modelTier:o.tier||curTier(),feature:o.feature,onText:({text})=>{got=true;show(text)}});
     const s=show(r.text);
@@ -3337,18 +3383,17 @@ let toolSel="ssvv";
 function myEvoCard(){
   const ta=h("textarea",{class:"in",id:"myModel",rows:"12",spellcheck:"false",placeholder:"Cole aqui uma evolução sua, do jeito que você escreve, com as seções na ordem que você usa (ID, HPMA, antecedentes, exame físico, exames, conduta...). Pode ser de um paciente real: a IA só usa a ordem, os títulos e o estilo, nunca os dados."}); ta.value=PREFS.myModel||"";
   const use=h("input",{type:"checkbox",id:"myModelUse",checked:!!PREFS.useMyModel});
-  const caps=h("input",{type:"checkbox",id:"myCaps",checked:!!PREFS.caps});
   const st=h("div",{class:"status"});
   const sv=h("button",{type:"button",class:"btn"},"Salvar");
   sv.onclick=async()=>{ if(use.checked&&!ta.value.trim()){st.className="status err";st.textContent="Cole o seu modelo antes de ativar.";return}
-    PREFS={...PREFS,myModel:ta.value,useMyModel:use.checked,caps:caps.checked}; await saveTemplates();
+    PREFS={...PREFS,myModel:ta.value,useMyModel:use.checked,caps:false}; await saveTemplates();
     st.className="status"; st.textContent="Salvo. Vale para as próximas evoluções e documentos que você gerar, em qualquer aparelho."; };
   return h("div",{class:"card"},h("div",{class:"card-h"},h("h3",{text:"Minha evolução"}),h("span",{class:"spacer"}),
-      PREFS.useMyModel?h("span",{class:"pill ok",text:"Usando meu modelo"}):null,PREFS.caps?h("span",{class:"pill",text:"MAIÚSCULAS"}):null),
+      PREFS.useMyModel?h("span",{class:"pill ok",text:"Usando meu modelo"}):null),
     h("div",{class:"card-b"},
       fld("Meu modelo de evolução","myModel",ta),
       h("label",{class:"row small",style:"gap:6px"},use,"Usar meu modelo nas evoluções (ordem das seções, títulos e estilo)"),
-      h("label",{class:"row small",style:"gap:6px"},caps,"Escrever evoluções e documentos em MAIÚSCULAS"),
+      h("div",{class:"small muted",text:"Para MAIÚSCULAS, use o botão AA de cada caixa de texto: ele vale só para aquela caixa."}),
       h("div",{class:"row"},sv),st,
       h("div",{class:"small muted",text:"Cada médico tem o seu: o que você salvar aqui vale só para a sua conta. As regras de segurança continuam: a IA não inventa dados e mantém o plano que você escreveu."})));
 }
