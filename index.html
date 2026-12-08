@@ -217,7 +217,7 @@ button:focus-visible,textarea:focus-visible,input:focus-visible,select:focus-vis
   </div>
   <div id="banner" class="banner" hidden></div>
   <main id="view"></main>
-  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (1)</span></p>
+  <p class="foot">Os pacientes ficam na sua conta, visíveis só para você, no tablet e no computador. Cada médico entra com o próprio e-mail e vê só os seus pacientes. O texto clínico é processado pela IA (Claude, da Anthropic). Revise sempre antes de colar no prontuário. <span class="small" id="costFoot"></span> <span class="small">· versão 08/12 (2)</span></p>
 </div>
 
 <script>
@@ -974,9 +974,22 @@ function mergeDefaults(arr){ migrateEvoTpl(arr);const ids=new Set(arr.map(t=>t.i
 templates=mergeDefaults(templates);
 const tpl=id=>templates.find(t=>t.id===id)||DEFAULTS.find(t=>t.id===id);
 const flagOf=(t,k)=>{if(t[k]!==undefined)return !!t[k];const d=DEFAULTS.find(x=>x.id===t.id);return !!(d&&d[k])};
+let PREFS=(()=>{const d={myModel:"",useMyModel:false,caps:false};try{return {...d,...JSON.parse(localStorage.getItem("evo.prefs")||"{}")}}catch(e){return d}})();
+function myModelBlock(){ if(!(PREFS.useMyModel&&String(PREFS.myModel||"").trim())) return "";
+  return `
+MODELO DE EVOLUÇÃO DO PRÓPRIO MÉDICO (tem prioridade sobre o modelo padrão acima e sobre as regras de seções, inclusive as "SEÇÕES FINAIS DA EVOLUÇÃO"):
+"""
+${String(PREFS.myModel).trim()}
+"""
+- Siga exatamente a ordem das seções, os títulos (mesma grafia e mesmos símbolos), a pontuação e o estilo de redação deste modelo.
+- Seções do modelo padrão que não existem neste modelo não entram. Seções que só existem neste modelo entram, preenchidas com os dados do paciente.
+- Os dados que aparecem no modelo são apenas exemplo de formato: nunca copie valores, nomes, datas ou condutas dele.
+- Continuam valendo: não inventar dados, manter o plano escrito pelo médico, conduta em primeira pessoa e os marcadores [[LABS]], [[IMAGEM]] e [[CONTROLES]] onde o modelo tiver exames laboratoriais, de imagem e sinais vitais.
+`; }
+function capsMain(t){ t=String(t||""); if(!PREFS.caps) return t; const i=t.indexOf(MARK); return i<0?t.toUpperCase():t.slice(0,i).toUpperCase()+t.slice(i); }
 async function saveTemplates(){
-  try{localStorage.setItem(LS_T,JSON.stringify(templates))}catch(e){}
-  if(persist){try{const {error}=await SB.from("settings").upsert({user_id:UID,data:{templates},updated_at:new Date().toISOString()});if(error)throw error}catch(e){showBanner("Não consegui salvar o modelo na sua conta. Ele ficou salvo só neste aparelho.")}}
+  try{localStorage.setItem(LS_T,JSON.stringify(templates));localStorage.setItem("evo.prefs",JSON.stringify(PREFS))}catch(e){}
+  if(persist){try{const {error}=await SB.from("settings").upsert({user_id:UID,data:{templates,prefs:PREFS},updated_at:new Date().toISOString()});if(error)throw error}catch(e){showBanner("Não consegui salvar o modelo na sua conta. Ele ficou salvo só neste aparelho.")}}
 }
 
 // ===================== pacientes (armazenamento) =====================
@@ -1808,7 +1821,7 @@ ESTILO (o mais importante): estilo de prontuário do próprio médico, enxuto e 
 - Tamanho: a evolução final deve ter tamanho parecido com a que foi colada, nunca bem maior. Seção Evolução: o parágrafo de abertura mais 2 a 5 tópicos no caso estável; mais só se houve intercorrência.
 - Os tópicos com "*" e as listas das instruções do médico são o que considerar, não itens obrigatórios: escreva só o que tiver conteúdo real para este paciente hoje. Não preencha seção com frase genérica. 
 
-SEÇÕES FINAIS DA EVOLUÇÃO (obrigatórias, nesta ordem, cada título com "| " e tópicos com "- "; substituem "Plano Terapêutico" e "Metas para alta" mesmo que o modelo ainda traga esses nomes):
+SEÇÕES FINAIS DA EVOLUÇÃO (obrigatórias quando não houver MODELO DE EVOLUÇÃO DO PRÓPRIO MÉDICO; nesta ordem, cada título com "| " e tópicos com "- "; substituem "Plano Terapêutico" e "Metas para alta" mesmo que o modelo ainda traga esses nomes):
 | Conduta:
 - Tratamento atual com o foco: "Mantenho ceftriaxona D5, foco urinário"; sem antibiótico, o tratamento principal do dia.
 - Exames solicitados hoje, numa linha começando por "Solicito".
@@ -1860,6 +1873,7 @@ ${t.text}
 
 ${pageRules(t,split)}
 ${EVO_RULES(split)}
+${myModelBlock()}
 ${CACHE_CUT}${(p.imp||{}).extra?`\nINFORMAÇÕES DO MÉDICO PARA A IMPRESSÃO (use na impressão integrada à Evolução):\n${p.imp.extra}\n`:""}
 
 ${patientContext(p)}
@@ -2113,7 +2127,7 @@ async function runEvolution(pid,adjust){
     const T0=Date.now(); let gotText=false; const tick=setInterval(()=>{ if(gotText||!onPage(pid)) return; const o=$("evoOut"); if(o&&/^(Organizando|A IA não respondeu)/.test(o.textContent)) o.textContent=o.textContent.replace(/ · \d+ s$/,"")+" · "+Math.round((Date.now()-T0)/1000)+" s" },1000);
     let r; try{ r=await sample(input,{signal:ctl.signal,cache:false,modelTier:$("optTier")?$("optTier").value:curTier(),onText:({text})=>{gotText=true;renderOut(pid,tidyText(fillSlots(text,P.get(pid))),split,false)},
       onRetry:(i,n)=>{if(onPage(pid)){$("evoOut").className="outtext placeholder thinking";$("evoOut").textContent="A IA não respondeu. Tentando de novo ("+i+" de "+n+")"}}}); } finally { clearInterval(tick) }
-    r={...r,text:fixControls(impNoDash(tidyText(fillSlots(r.text,P.get(pid)))))};
+    r={...r,text:capsMain(fixControls(impNoDash(tidyText(fillSlots(r.text,P.get(pid))))))};
     const so=splitOut(r.text,split);
     const sg=extractSugs(so.alerts), useSug=autoSug(); so.alerts=sg.rest;
     const outBase=so.evo; const altaPlan=planAlta(so.evo)||planAlta(P.get(pid).evo&&P.get(pid).evo.raw); so.evo=insertIntoPlan(outBase,useSug&&!altaPlan?sg.list:[]);
@@ -2307,7 +2321,7 @@ function insertIntoPlan(evo,lines){
   if(!lines.length) return evo;
   const L=String(evo).split("\n");
   const pi=L.findIndex(l=>/^\s*\|?\s*#*\s*(Plano( Terap[eê]utico)?|Conduta)\s*:?\s*$/i.test(l)||/^\s*\|?\s*(Plano Terap[eê]utico|Conduta)\s*:/i.test(l));
-  const add=lines.map(t=>"- "+t);
+  const add=lines.map(t=>"- "+(PREFS.caps?String(t).toUpperCase():t));
   if(pi<0) return String(evo).replace(/\s+$/,"")+"\n"+add.join("\n");
   let j=pi+1;
   while(j<L.length&&!/^\s*\|\s*\S/.test(L[j])&&!/^\s*#*\s*(Metas para alta|Metas e Pend|Planejamento de Alta|Metas Multidisciplinares|An[aá]lise Cr[ií]tica)/i.test(L[j])) j++;
@@ -2348,7 +2362,7 @@ async function streamDoc(o){
   if(o.al) o.al.hidden=true;
   const T0=Date.now(); let got=false;
   const tick=setInterval(()=>{if(!got&&o.st.isConnected)o.st.textContent="Escrevendo · "+Math.round((Date.now()-T0)/1000)+" s"},1000);
-  const show=t=>{t=tidyText(t); try{ const pp=o.pid&&P.get(o.pid); if(pp) t=fillSlots(t,pp); else t=t.replace(/^[ \t-]*\[\[\s*(LABS|IMAGEM|CONTROLES)\s*\]\][ \t]*\n?/gm,""); }catch(e){} const s=splitOut(t,!!o.split); if(o.out&&o.out.isConnected){o.out.className="outtext";o.out.textContent=s.evo} if(o.al&&o.al.isConnected){o.al.hidden=!s.alerts;o.alt.textContent=s.alerts} return s};
+  const show=t=>{t=tidyText(t); try{ const pp=o.pid&&P.get(o.pid); if(pp) t=fillSlots(t,pp); else t=t.replace(/^[ \t-]*\[\[\s*(LABS|IMAGEM|CONTROLES)\s*\]\][ \t]*\n?/gm,""); }catch(e){} const s=splitOut(t,!!o.split); if(PREFS.caps&&o.feature!=="auditoria") s.evo=String(s.evo||"").toUpperCase(); if(o.out&&o.out.isConnected){o.out.className="outtext";o.out.textContent=s.evo} if(o.al&&o.al.isConnected){o.al.hidden=!s.alerts;o.alt.textContent=s.alerts} return s};
   try{
     const r=await sample(o.prompt,{cache:false,modelTier:o.tier||curTier(),feature:o.feature,onText:({text})=>{got=true;show(text)}});
     const s=show(r.text);
@@ -3320,8 +3334,27 @@ async function loadExamplePatient(){
 
 // ===================== FERRAMENTAS =====================
 let toolSel="ssvv";
+function myEvoCard(){
+  const ta=h("textarea",{class:"in",id:"myModel",rows:"12",spellcheck:"false",placeholder:"Cole aqui uma evolução sua, do jeito que você escreve, com as seções na ordem que você usa (ID, HPMA, antecedentes, exame físico, exames, conduta...). Pode ser de um paciente real: a IA só usa a ordem, os títulos e o estilo, nunca os dados."}); ta.value=PREFS.myModel||"";
+  const use=h("input",{type:"checkbox",id:"myModelUse",checked:!!PREFS.useMyModel});
+  const caps=h("input",{type:"checkbox",id:"myCaps",checked:!!PREFS.caps});
+  const st=h("div",{class:"status"});
+  const sv=h("button",{type:"button",class:"btn"},"Salvar");
+  sv.onclick=async()=>{ if(use.checked&&!ta.value.trim()){st.className="status err";st.textContent="Cole o seu modelo antes de ativar.";return}
+    PREFS={...PREFS,myModel:ta.value,useMyModel:use.checked,caps:caps.checked}; await saveTemplates();
+    st.className="status"; st.textContent="Salvo. Vale para as próximas evoluções e documentos que você gerar, em qualquer aparelho."; };
+  return h("div",{class:"card"},h("div",{class:"card-h"},h("h3",{text:"Minha evolução"}),h("span",{class:"spacer"}),
+      PREFS.useMyModel?h("span",{class:"pill ok",text:"Usando meu modelo"}):null,PREFS.caps?h("span",{class:"pill",text:"MAIÚSCULAS"}):null),
+    h("div",{class:"card-b"},
+      fld("Meu modelo de evolução","myModel",ta),
+      h("label",{class:"row small",style:"gap:6px"},use,"Usar meu modelo nas evoluções (ordem das seções, títulos e estilo)"),
+      h("label",{class:"row small",style:"gap:6px"},caps,"Escrever evoluções e documentos em MAIÚSCULAS"),
+      h("div",{class:"row"},sv),st,
+      h("div",{class:"small muted",text:"Cada médico tem o seu: o que você salvar aqui vale só para a sua conta. As regras de segurança continuam: a IA não inventa dados e mantém o plano que você escreveu."})));
+}
 function toolsView(){
   const wrap=h("div",{class:"stack"});
+  wrap.append(myEvoCard());
   if(!templates.some(t=>t.id===toolSel)) toolSel=templates[0].id;
   const groups=[]; templates.forEach(t=>{const g=t.group||"Meus modelos";if(!groups.includes(g))groups.push(g)});
   groups.forEach(gname=>{
@@ -3445,7 +3478,7 @@ let rtChannel=null;
 async function startSession(session){
   UID=session.user.id; persist=true; gate=null; sampleP=Promise.resolve(sampleFn);
   $("acct").hidden=false; $("acctEmail").textContent=session.user.email||""; ME_EMAIL=String(session.user.email||"").toLowerCase(); $("navUsers").hidden=!isAdmin();
-  try{const {data}=await SB.from("settings").select("data").eq("user_id",UID).maybeSingle();const d=data&&data.data;if(d&&Array.isArray(d.templates)&&d.templates.length){templates=mergeDefaults(clone(d.templates));try{localStorage.setItem(LS_T,JSON.stringify(templates))}catch(e){}}}catch(e){}
+  try{const {data}=await SB.from("settings").select("data").eq("user_id",UID).maybeSingle();const d=data&&data.data;if(d&&d.prefs){PREFS={...PREFS,...d.prefs};try{localStorage.setItem("evo.prefs",JSON.stringify(PREFS))}catch(e){}}if(d&&Array.isArray(d.templates)&&d.templates.length){templates=mergeDefaults(clone(d.templates));try{localStorage.setItem(LS_T,JSON.stringify(templates))}catch(e){}}}catch(e){}
   loadUsersMap();
   try{ await loadAll() }catch(e){ showBanner("Não consegui carregar seus pacientes. Confira a internet e se o banco foi criado (passo 2 do guia).") }
   render();
